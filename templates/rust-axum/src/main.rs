@@ -6,16 +6,29 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{error::Error, from_row::FromRow, query::query, query_as::query_as, row::Row};
+use sqlx_postgres::{PgPool, PgPoolOptions, PgRow};
 use std::sync::Arc;
 
-#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Item {
     id: i32,
     name: String,
     description: Option<String>,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl<'r> FromRow<'r, PgRow> for Item {
+    fn from_row(row: &'r PgRow) -> Result<Self, Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            description: row.try_get("description")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,7 +53,7 @@ async fn main() {
         .await
         .expect("Failed to create pool");
 
-    sqlx::migrate!("./migrations")
+    sqlx_macros::migrate!("./migrations")
         .run(&pool)
         .await
         .expect("Failed to run migrations");
@@ -69,7 +82,7 @@ async fn health_check() -> impl IntoResponse {
 }
 
 async fn list_items(State(pool): State<AppState>) -> impl IntoResponse {
-    let items = sqlx::query_as::<_, Item>("SELECT * FROM items ORDER BY id")
+    let items = query_as::<_, Item>("SELECT * FROM items ORDER BY id")
         .fetch_all(pool.as_ref())
         .await
         .unwrap_or_default();
@@ -81,13 +94,12 @@ async fn create_item(
     State(pool): State<AppState>,
     Json(payload): Json<CreateItem>,
 ) -> impl IntoResponse {
-    let item = sqlx::query_as::<_, Item>(
-        "INSERT INTO items (name, description) VALUES ($1, $2) RETURNING *",
-    )
-    .bind(&payload.name)
-    .bind(&payload.description)
-    .fetch_one(pool.as_ref())
-    .await;
+    let item =
+        query_as::<_, Item>("INSERT INTO items (name, description) VALUES ($1, $2) RETURNING *")
+            .bind(&payload.name)
+            .bind(&payload.description)
+            .fetch_one(pool.as_ref())
+            .await;
 
     match item {
         Ok(item) => (StatusCode::CREATED, Json(item)).into_response(),
@@ -96,7 +108,7 @@ async fn create_item(
 }
 
 async fn get_item(State(pool): State<AppState>, Path(id): Path<i32>) -> impl IntoResponse {
-    let item = sqlx::query_as::<_, Item>("SELECT * FROM items WHERE id = $1")
+    let item = query_as::<_, Item>("SELECT * FROM items WHERE id = $1")
         .bind(id)
         .fetch_optional(pool.as_ref())
         .await;
@@ -109,7 +121,7 @@ async fn get_item(State(pool): State<AppState>, Path(id): Path<i32>) -> impl Int
 }
 
 async fn delete_item(State(pool): State<AppState>, Path(id): Path<i32>) -> impl IntoResponse {
-    let result = sqlx::query("DELETE FROM items WHERE id = $1")
+    let result = query("DELETE FROM items WHERE id = $1")
         .bind(id)
         .execute(pool.as_ref())
         .await;
